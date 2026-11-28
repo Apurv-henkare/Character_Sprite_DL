@@ -153,11 +153,14 @@ Character_Sprite_Generation      (laptop: D:\..., HPC: ~/Character_Sprite_Genera
 
 ### 0.7 Metric check (L1 + FID)
 - **Claude writes:** `src/metrics.py` and `src/checks/check_metrics.py`.
-- **You run:**
+- **You run:** first download the FID network weights (about 100 MB) on the login node, which has internet; the GPU nodes may not:
   ```bash
-  python -m src.checks.check_metrics
+  python -c "from pytorch_fid.inception import fid_inception_v3; fid_inception_v3()"
   ```
-  The first run downloads the FID Inception weights (about 100 MB) into `D:\tmp\torch`.
+  then run the check on a GPU node:
+  ```bash
+  srun -p rtx --gres=gpu:2g.48gb:1 --time=00:20:00 python -m src.checks.check_metrics
+  ```
 - **You paste:** the full output.
 - **Pass if:**
   - L1(test, test) = **0.0**;
@@ -291,7 +294,7 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 |---|---|
 | 0.1–0.4 HPC setup (copy, GPU, env, git, libraries) | ✅ |
 | 0.5 GPU test | ✅ RTX PRO 6000 Blackwell, 47.4 GB, 40.7 TFLOPS fp32 / 184.5 bf16 |
-| 0.6 Data check | ⬜ |
+| 0.6 Data check | ✅ 12,074 / 2,128 characters, 56,808 images, all checks OK |
 | 0.7 Metric check | ⬜ |
 | 0.8 Model size check | ⬜ |
 | Phase 0 report | ⬜ |
