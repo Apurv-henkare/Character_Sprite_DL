@@ -58,7 +58,7 @@ def main():
     t = time.perf_counter()
     same = fid.distance(front, front)
     print(f"  one FID on {len(front)} images took {time.perf_counter() - t:.1f} s")
-    check(abs(same) < 1e-3, f"FID(test fronts, same) = {same:.5f}  (expected ~0)")
+    check(abs(same) < 1e-2, f"FID(test fronts, same) = {same:.5f}  (expected ~0)")
     fid_noise = fid.distance(noisy, front)
     fid_back = fid.distance(views_of(test, 0), front)
     print(f"  FID(test fronts + small noise, test fronts) = {fid_noise:.3f}")

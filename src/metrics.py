@@ -11,7 +11,24 @@ FID : Fréchet Inception Distance between a set of generated images and a set of
 import numpy as np
 import torch
 from pytorch_fid.inception import InceptionV3
-from pytorch_fid.fid_score import calculate_frechet_distance
+
+
+def calculate_frechet_distance(mu1, sigma1, mu2, sigma2):
+    """Fréchet distance between two Gaussians N(mu1, sigma1), N(mu2, sigma2):
+        |mu1 - mu2|^2 + Tr(sigma1) + Tr(sigma2) - 2 * Tr( sqrt(sigma1 @ sigma2) )
+    Same formula as pytorch-fid, written here because pytorch-fid 0.3.0 calls
+    scipy.linalg.sqrtm(..., disp=False), which SciPy >= 1.16 no longer accepts.
+    Tr(sqrt(s1 @ s2)) is computed in a numerically stable way:
+        = sum of sqrt(eigenvalues of  A @ s2 @ A),  where A = sqrt(s1)  (both symmetric)."""
+    mu1, mu2 = np.atleast_1d(mu1), np.atleast_1d(mu2)
+    sigma1, sigma2 = np.atleast_2d(sigma1), np.atleast_2d(sigma2)
+    diff = mu1 - mu2
+    w, v = np.linalg.eigh(sigma1)
+    sqrt_s1 = (v * np.sqrt(np.clip(w, 0, None))) @ v.T
+    m = sqrt_s1 @ sigma2 @ sqrt_s1
+    m = (m + m.T) / 2
+    tr_covmean = np.sqrt(np.clip(np.linalg.eigvalsh(m), 0, None)).sum()
+    return float(diff @ diff + np.trace(sigma1) + np.trace(sigma2) - 2 * tr_covmean)
 
 
 def l1(generated, real):
