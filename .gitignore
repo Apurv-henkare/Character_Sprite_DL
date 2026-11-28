@@ -1,0 +1,15 @@
+# Big / generated files: never upload to GitHub
+dataset/
+outputs/
+*.pt
+*.tar.gz
+
+# Research paper PDFs: not ours to redistribute (the repo is public)
+documents/
+
+# Python / editor junk
+.venv/
+.venv-*/
+__pycache__/
+*.pyc
+.idea/

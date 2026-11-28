@@ -1,0 +1,15 @@
+# Character Sprite Generation: Python libraries
+# Install (inside the activated "sprite" environment):
+#     pip install -r requirements.txt
+#
+# PyTorch is taken from the official CUDA 12.8 index (needed for the Blackwell GPU on the HPC).
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+torch>=2.7            # deep learning library (runs the model on the GPU)
+torchvision>=0.22     # image helpers for PyTorch
+numpy>=1.26           # number arrays
+pillow>=10.0          # read/write PNG sprites, palette snap
+scipy>=1.11           # maths needed for the FID score
+pytorch-fid>=0.3.0    # FID score (standard Inception network)
+tqdm>=4.66            # progress bars during training
+matplotlib>=3.8       # charts for the reports (L1 / FID curves)
