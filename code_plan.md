@@ -290,7 +290,7 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 | Step | Status |
 |---|---|
 | 0.1–0.4 HPC setup (copy, GPU, env, git, libraries) | ✅ |
-| 0.5 GPU test | ⬜ |
+| 0.5 GPU test | ✅ RTX PRO 6000 Blackwell, 47.4 GB, 40.7 TFLOPS fp32 / 184.5 bf16 |
 | 0.6 Data check | ⬜ |
 | 0.7 Metric check | ⬜ |
 | 0.8 Model size check | ⬜ |

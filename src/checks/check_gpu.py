@@ -46,7 +46,7 @@ def conv_train_step_test():
     loss = y.abs().mean()
     loss.backward()
     torch.cuda.synchronize()
-    return tuple(y.shape), float(loss)
+    return tuple(y.shape), loss.item()
 
 
 def main():
