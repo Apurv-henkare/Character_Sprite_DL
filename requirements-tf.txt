@@ -1,0 +1,11 @@
+# Separate environment "tfcalib", used ONLY for the paper-style FID and the calibration
+# with the authors' published TensorFlow model. Our own model never uses TensorFlow.
+#
+# Create once on the HPC (login node):
+#     mamba create -n tfcalib python=3.11 -y
+#     ~/.conda/envs/tfcalib/bin/pip install -r requirements-tf.txt
+tensorflow>=2.16      # runs the authors' saved model + Keras InceptionV3 (their FID network)
+scikit-image>=0.22    # skimage.transform.resize, exactly as in the authors' FID code
+scipy>=1.11           # sqrtm for the Fréchet distance
+numpy>=1.26
+pillow>=10.0          # read the PNG sprites

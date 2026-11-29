@@ -168,6 +168,13 @@ Character_Sprite_Generation      (laptop: D:\..., HPC: ~/Character_Sprite_Genera
   - FID(test fronts vs train fronts) is a small positive number. This is our "real vs real" floor, the lowest FID we could ever expect.
 - **FID method (written in every report):** transparent pixels are composited onto white, the 64×64 images are resized to 299×299, and the standard FID Inception network is used. FID is computed per target direction, then averaged, as in the paper's tables.
 
+### 0.7b Paper-style FID + calibration with the authors' model
+**Why:** our standard FID is about 36 for real vs real, while the paper reports 1.5–8. The authors' code passes images in [-1, 1] to a preprocessing step that expects 0–255, so Inception sees nearly blank images, and that's why their numbers are tiny. To compare with the paper's table, we copy their exact FID code (`src/paper_fid.py`) and **calibrate** it: run the authors' published trained model on our test set and check that we get about FID 1.5 / L1 0.041 (their CollaGAN-3).
+- **Claude writes:** `requirements-tf.txt`, `src/paper_fid.py`, `src/calibrate_paper.py`, `jobs/cpu_job.sh`, `jobs/get_author_model.sh`.
+- **You run (HPC, login node):** create the separate TensorFlow environment `tfcalib`, download the authors' model (about 420 MB) and the Keras Inception weights.
+- **You run (HPC, CPU job, no GPU wait):** `sbatch jobs/cpu_job.sh tfcalib src.calibrate_paper`
+- **Pass if:** L1 average ≈ 0.041 and paper-style FID average ≈ 1.5. Then every later evaluation reports **both** FIDs: standard and paper-style.
+
 ### 0.8 Model size + memory check
 - **Claude writes:** `src/models.py` (replica version) and `src/checks/check_model.py`.
 - **You run:**
@@ -295,7 +302,8 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 | 0.1–0.4 HPC setup (copy, GPU, env, git, libraries) | ✅ |
 | 0.5 GPU test | ✅ RTX PRO 6000 Blackwell, 47.4 GB, 40.7 TFLOPS fp32 / 184.5 bf16 |
 | 0.6 Data check | ✅ 12,074 / 2,128 characters, 56,808 images, all checks OK |
-| 0.7 Metric check | ⬜ |
+| 0.7 Metric check | ✅ L1 + FID correct; real-vs-real FID (different characters) ≈ 36 |
+| 0.7b Paper-style FID calibration | ⬜ |
 | 0.8 Model size check | ⬜ |
 | Phase 0 report | ⬜ |
 | 1.1–1.4 Replica | ⬜ |
