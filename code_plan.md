@@ -179,8 +179,9 @@ Character_Sprite_Generation      (laptop: D:\..., HPC: ~/Character_Sprite_Genera
 - **Claude writes:** `src/models.py` (replica version) and `src/checks/check_model.py`.
 - **You run:**
   ```bash
-  srun -p rtx --gres=gpu:2g.48gb:1 --time=00:15:00 python -m src.checks.check_model
+  sbatch --time=00:20:00 jobs/gpu_job.sh src.checks.check_model
   ```
+  (`sbatch` so it waits in the queue even if you close the terminal; log in `outputs/logs/sprite-<jobid>.out`.)
 - **You paste:** the full output.
 - **Pass if:**
   - generator parameters ≈ **104,887,616** and discriminator ≈ **44,726,272**, matching the paper. This proves the architecture is copied correctly;
@@ -303,7 +304,7 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 | 0.5 GPU test | ✅ RTX PRO 6000 Blackwell, 47.4 GB, 40.7 TFLOPS fp32 / 184.5 bf16 |
 | 0.6 Data check | ✅ 12,074 / 2,128 characters, 56,808 images, all checks OK |
 | 0.7 Metric check | ✅ L1 + FID correct; real-vs-real FID (different characters) ≈ 36 |
-| 0.7b Paper-style FID calibration | ⬜ |
+| 0.7b Paper-style FID calibration | ✅ job 18259 (13 min CPU): authors' model L1 0.04078 (= paper, exact), paper-style FID 1.437 (paper 1.508, -5%) -> MATCH |
 | 0.8 Model size check | ⬜ |
 | Phase 0 report | ⬜ |
 | 1.1–1.4 Replica | ⬜ |

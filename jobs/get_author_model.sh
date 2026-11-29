@@ -13,7 +13,7 @@ mkdir -p "$DEST/variables"
 curl -fL -o "$DEST/saved_model.pb"         "$RAW/saved_model.pb"
 curl -fL -o "$DEST/keras_metadata.pb"      "$RAW/keras_metadata.pb"
 curl -fL -o "$DEST/model-description.txt"  "$RAW/model-description.txt"
-curl -fL -o "$DEST/variables/variables.index" "$MEDIA/variables/variables.index"
+curl -fL -o "$DEST/variables/variables.index" "$RAW/variables/variables.index"   # normal file (not LFS)
 curl -fL -o "$DEST/variables/variables.data-00000-of-00001" "$MEDIA/variables/variables.data-00000-of-00001"
 echo
 ls -l "$DEST" "$DEST/variables"
