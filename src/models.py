@@ -95,13 +95,14 @@ class Encoder(nn.Module):
         self.down3 = down(n * 4 * f, n * 8 * f, g)
         self.level3 = nn.Sequential(ConvBlock(n * 8 * f, n * 8 * f, g), ConvBlock(n * 8 * f, n * 8 * f, g))
         self.down4 = down(n * 8 * f, n * 16 * f, g)
+        self.memory_format = torch.contiguous_format     # set by use_channels_last()
 
     def forward(self, views, target):
         b = views.shape[0]
         planes = make_target_planes(target, views.shape[-1], self.n).to(views.dtype)
         # per view: [RGBA of view d, 4 target planes]  -> channels grouped by view: (B, 4 * 8, 64, 64)
         x = torch.cat([views, planes[:, None].expand(-1, self.n, -1, -1, -1)], dim=2)
-        x = x.reshape(b, -1, *views.shape[-2:])
+        x = x.reshape(b, -1, *views.shape[-2:]).contiguous(memory_format=self.memory_format)
         s0 = self.level0(x)                    # (B, 4*64,  64, 64)
         s1 = self.level1(self.down1(s0))       # (B, 4*128, 32, 32)
         s2 = self.level2(self.down2(s1))       # (B, 4*256, 16, 16)
@@ -173,10 +174,11 @@ class Discriminator(nn.Module):
         self.dropout = nn.Dropout(0.5)
         self.patches = nn.Conv2d(cin, 1, 3, padding=1, bias=False)
         self.domain = nn.Conv2d(cin, n, 1, bias=False)   # kernel = 64 / 2**6 = 1
+        self.memory_format = torch.contiguous_format     # set by use_channels_last()
         keras_init(self)
 
     def forward(self, image):
-        x = self.dropout(self.body(image))
+        x = self.dropout(self.body(image.contiguous(memory_format=self.memory_format)))
         return self.patches(x), self.domain(x).flatten(1)
 
 
@@ -199,6 +201,16 @@ def keras_init(module):
         elif isinstance(m, nn.InstanceNorm2d) and m.affine:
             m.weight.fill_(1.0)
             m.bias.zero_()
+
+
+def use_channels_last(model):
+    """Speed option, same maths: store images as (B, H, W, C) in GPU memory instead of (B, C, H, W).
+    GPU tensor cores (used by bf16/TF32) prefer this layout, so convolutions usually run faster."""
+    model.to(memory_format=torch.channels_last)
+    for m in model.modules():
+        if hasattr(m, "memory_format"):
+            m.memory_format = torch.channels_last
+    return model
 
 
 def count_params(module):

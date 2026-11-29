@@ -3,7 +3,9 @@ step fit on the GPU, and how fast is it?
 
 Run on a GPU node (from ~/Character_Sprite_Generation):
     sbatch --time=00:20:00 jobs/gpu_job.sh src.checks.check_model
-Optional: add  --compile  to also time torch.compile (the first steps are slow while it compiles).
+It also times speed options (cudnn.benchmark, channels_last, bf16, torch.compile) to pick the
+fastest for training. Add  --no-compile  to skip the torch.compile timings (they take ~1-2 min each
+to compile first).
 
 Checks:
   1. parameter counts == the authors' published summary (104,887,616 / 44,726,272)
@@ -21,7 +23,7 @@ import time
 import torch
 import torch.nn.functional as F
 
-from src.models import Generator, Discriminator, count_params, EXPECTED_PARAMS, N_VIEWS
+from src.models import Generator, Discriminator, count_params, use_channels_last, EXPECTED_PARAMS, N_VIEWS
 
 failures = []
 
@@ -86,11 +88,15 @@ def train_step(G, D, opt_g, opt_d, views, target, dtype):
     opt_d.step()
 
 
-def time_mode(name, dtype, tf32, batch, device, compile_model=False, warmup=5, steps=30):
+def time_mode(name, dtype, tf32, batch, device, benchmark=False, channels_last=False, compile_model=False,
+              warmup=5, steps=30):
     torch.backends.cuda.matmul.allow_tf32 = tf32
     torch.backends.cudnn.allow_tf32 = tf32
+    torch.backends.cudnn.benchmark = benchmark      # try several conv algorithms once, keep the fastest
     torch.manual_seed(0)
     G, D = Generator().to(device), Discriminator().to(device)
+    if channels_last:
+        use_channels_last(G), use_channels_last(D)
     if compile_model:
         G, D = torch.compile(G), torch.compile(D)
     opt_g = torch.optim.Adam(G.parameters(), lr=1e-4, betas=(0.5, 0.999))
@@ -111,7 +117,7 @@ def time_mode(name, dtype, tf32, batch, device, compile_model=False, warmup=5, s
     torch.cuda.synchronize()
     ms = (time.time() - t0) / steps * 1000
     peak = torch.cuda.max_memory_allocated() / 2 ** 30
-    print(f"  {name:22s} batch {batch}: {ms:7.1f} ms/step   peak memory {peak:5.2f} GB   "
+    print(f"  {name:34s} batch {batch}: {ms:7.1f} ms/step   peak memory {peak:5.2f} GB   "
           f"(warm-up {warm_s:.0f} s)   240k steps ~ {ms * 240_000 / 3.6e6:5.1f} h   "
           f"120k ~ {ms * 120_000 / 3.6e6:5.1f} h", flush=True)
     del G, D, opt_g, opt_d
@@ -120,7 +126,7 @@ def time_mode(name, dtype, tf32, batch, device, compile_model=False, warmup=5, s
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--compile", action="store_true", help="also time torch.compile + bf16")
+    ap.add_argument("--no-compile", action="store_true", help="skip the torch.compile timings")
     ap.add_argument("--batch", type=int, default=4, help="batch size (paper: 4)")
     a = ap.parse_args()
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -170,17 +176,29 @@ def main():
         line(f"4. One full training step (batch {a.batch}, like the paper)")
         total_gb = torch.cuda.get_device_properties(0).total_memory / 2 ** 30
         print(f"  GPU memory available: {total_gb:.1f} GB")
+        bf16 = torch.bfloat16
+        # (name, dtype, tf32, cudnn.benchmark, channels_last, torch.compile)
+        modes = [("fp32 strict", None, False, False, False, False),
+                 ("tf32", None, True, False, False, False),
+                 ("tf32 + benchmark", None, True, True, False, False),
+                 ("tf32 + benchmark + channels_last", None, True, True, True, False),
+                 ("bf16 + benchmark", bf16, True, True, False, False),
+                 ("bf16 + benchmark + channels_last", bf16, True, True, True, False)]
+        if not a.no_compile:
+            modes += [("tf32 + ch_last + compile", None, True, True, True, True),
+                      ("bf16 + ch_last + compile", bf16, True, True, True, True)]
         res = {}
-        res["fp32"] = time_mode("fp32 (strict)", None, False, a.batch, device)
-        res["tf32"] = time_mode("fp32 + TF32 matmuls", None, True, a.batch, device)
-        res["bf16"] = time_mode("bf16 autocast", torch.bfloat16, True, a.batch, device)
-        if a.compile:
-            res["bf16+compile"] = time_mode("bf16 + torch.compile", torch.bfloat16, True, a.batch, device,
-                                            compile_model=True, warmup=10)
+        for name, dt, tf32, bench, cl, comp in modes:
+            try:
+                res[name] = time_mode(name, dt, tf32, a.batch, device, benchmark=bench, channels_last=cl,
+                                      compile_model=comp, warmup=15 if comp else 5)
+            except Exception as e:                       # e.g. compile not working: report, keep going
+                print(f"  {name:34s} FAILED: {type(e).__name__}: {str(e).splitlines()[0][:150]}")
         peak = max(p for _, p in res.values())
         check(peak < 0.8 * total_gb, f"peak memory {peak:.2f} GB fits easily in {total_gb:.1f} GB")
         best = min(res, key=lambda k: res[k][0])
-        print(f"\n  fastest: {best}  ({res['fp32'][0] / res[best][0]:.1f}x faster than strict fp32)")
+        print(f"\n  fastest: {best}  ({res['fp32 strict'][0] / res[best][0]:.1f}x faster than strict fp32)"
+              f"  -> 240k steps ~ {res[best][0] * 240_000 / 3.6e6:.1f} h on this GPU slice")
 
         line("5. bf16 gives the same picture as fp32")
         torch.manual_seed(1)
