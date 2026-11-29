@@ -21,15 +21,18 @@
 #SBATCH --output=outputs/logs/%x-%j.out
 
 set -e
-module load conda/miniforge3
-eval "$(conda shell.bash hook)"
-conda activate sprite
 cd "$SLURM_SUBMIT_DIR"
+
+# Use the "sprite" environment's Python directly by full path.
+# (Relying on "conda activate" inside a job is fragile: if the job inherits an already
+#  activated env, "conda activate sprite" does nothing and the wrong Python is used.)
+PY="$HOME/.conda/envs/sprite/bin/python"
 
 echo "job $SLURM_JOB_ID  node $(hostname)  started $(date)"
 nvidia-smi -L
+echo "python: $PY  ($("$PY" --version 2>&1), torch $("$PY" -c 'import torch; print(torch.__version__)'))"
 echo "command: python -m $*"
 echo "------------------------------------------------------------"
-python -u -m "$@"
+"$PY" -u -m "$@"
 echo "------------------------------------------------------------"
 echo "finished $(date)"
