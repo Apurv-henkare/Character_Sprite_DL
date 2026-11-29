@@ -305,8 +305,8 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 | 0.6 Data check | ✅ 12,074 / 2,128 characters, 56,808 images, all checks OK |
 | 0.7 Metric check | ✅ L1 + FID correct; real-vs-real FID (different characters) ≈ 36 |
 | 0.7b Paper-style FID calibration | ✅ job 18259 (13 min CPU): authors' model L1 0.04078 (= paper, exact), paper-style FID 1.437 (paper 1.508, -5%) -> MATCH |
-| 0.8 Model size check | 🟡 job 18261 (1g.24gb slice): params exact (104,887,616 / 44,726,272), branches separate, 3.6 GB peak; best so far TF32 165 ms/step (~11 h for 240k) -> re-run with speed options |
-| Phase 0 report | ⬜ |
+| 0.8 Model size check | ✅ job 18261 (1g.24gb slice): params exact (104,887,616 / 44,726,272), branches separate, 3.6 GB peak; best so far TF32 165 ms/step (~11 h for 240k). Job 18262 (2g.48gb): bf16 + cudnn.benchmark + channels_last 48.5 ms/step (~3.2 h for 240k, 2.8x faster than fp32); torch.compile failed (channels_last stride bug in critic) -> fix ready, test at start of Phase 1 |
+| Phase 0 report | ✅ `reports/phase0/report.md` |
 | 1.1–1.4 Replica | ⬜ |
 | Phase 1 report | ⬜ |
 | 2 Ablation A–F | ⬜ |

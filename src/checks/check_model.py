@@ -96,7 +96,9 @@ def time_mode(name, dtype, tf32, batch, device, benchmark=False, channels_last=F
     torch.manual_seed(0)
     G, D = Generator().to(device), Discriminator().to(device)
     if channels_last:
-        use_channels_last(G), use_channels_last(D)
+        use_channels_last(G)
+        if not compile_model:        # torch.compile + channels_last trips on the critic's 3x3 conv at
+            use_channels_last(D)     # 1x1 px (stride assert); the critic is tiny, so keep it normal there
     if compile_model:
         G, D = torch.compile(G), torch.compile(D)
     opt_g = torch.optim.Adam(G.parameters(), lr=1e-4, betas=(0.5, 0.999))
