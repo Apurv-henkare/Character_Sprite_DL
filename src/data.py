@@ -65,8 +65,9 @@ def load_views_uint8(root, split, source, name):
 
 
 def to_tensor(views_uint8):
-    """uint8 (4, 64, 64, 4) -> float (4, 4, 64, 64) in [-1, 1]."""
-    t = torch.from_numpy(views_uint8).permute(0, 3, 1, 2).float()
+    """uint8 (..., 64, 64, 4) -> float (..., 4, 64, 64) in [-1, 1].
+    Works for one character (4, 64, 64, 4) and for a whole set (N, 4, 64, 64, 4)."""
+    t = torch.from_numpy(views_uint8).movedim(-1, -3).float()
     return t / 127.5 - 1.0
 
 
