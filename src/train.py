@@ -328,6 +328,7 @@ def main(argv=None):
                         json.dump(best, f, indent=2)
                     log(f"  [ckpt] saved checkpoints/last.pt (step {step})")
             writer.writerow(row); csv_f.flush()
+            t_last = time.time()               # so ms/step measures training only, not evaluation
 
     log(f"done: {a.steps} steps. best test L1 {best['l1']:.5f} at step {best['step']}. "
         f"Next: python -m src.evaluate --run {a.run}")
