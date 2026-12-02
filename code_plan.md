@@ -20,7 +20,7 @@ This file lists **exactly** what gets coded, in what order, and how each step is
 - **Every new HPC terminal:** first run `source hpc_env.sh` (loads conda, activates `sprite`, goes to the project folder).
 - **GPU commands** never run on the login node `master1`, which has no GPU:
   - short checks: `srun -p rtx --gres=gpu:2g.48gb:1 --time=00:15:00 python -m ...`
-  - training: `sbatch jobs/train.sh ...` (job scripts are written in Phase 1).
+  - training: `sbatch ... jobs/gpu_job.sh src.train ...` (see Phase 1).
 - Every step below has: **Claude writes → You run → You paste → Pass if**.
 - If something fails, paste the **full error**. Claude fixes it and you run it again.
 - After each phase, Claude writes `reports/phaseN/report.md` in simple language, with diagrams.
@@ -197,38 +197,56 @@ Claude writes `reports/phase0/report.md`: the setup, the GPU result, a dataset p
 
 **Goal:** copy the paper's model and **beat Pix2Pix** (paper numbers).
 
-### 1.1 Write the training code
-- **Claude writes:** `src/losses.py`, `src/train.py`, `src/evaluate.py`.
-  - Losses: L1 ×100, cycle L1 ×10, SSIM ×10, LSGAN, direction ×10 (the paper's values).
-  - Input dropout: 60% / 30% / 10% (3 / 2 / 1 views), plus the forward replacer.
-  - Augmentation: hue rotation + small shift (as in the repo).
-  - Adam (lr 0.0001, β1 0.5, β2 0.999), constant for the first half, then decaying linearly to 0.
-  - Every 1,000 steps: test L1, save a preview image, keep the **best** checkpoint. FID every 10,000 steps, because it is slower.
+### 1.1 Write the training code ✅ written (copied from the authors' `mdigan-characters/model.py`)
+- **Claude writes:** `src/losses.py`, `src/train.py`, `src/evaluate.py`, `src/paper_eval.py`, `src/checks/check_train.py`.
+  - Losses: L1 ×100, cycle L1 ×10, cycle SSIM ×10, LSGAN, direction ×10 (README values of the published model).
+  - Input dropout "conservative": 3 / 2 / 1 views given 60% / 30% / 10%, plus the forward replacer.
+  - Augmentation: hue rotation + small shift, 80% of samples (as in the repo). Mirror is off (Phase 2).
+  - Adam (lr 0.0001, β1 0.5, β2 0.999), batch 4, constant for the first half, then decaying linearly to 0.
+  - bf16 + cudnn.benchmark + channels_last (fastest in check 0.8). Same maths, only faster.
+  - Every 1,000 steps: test L1 + preview image. Every 10,000 steps: standard FID + `last.pt` (to resume) + `best.pt` (if test L1 improved).
+  - **Main result = the model at the end of training (`last.pt`)**, like the paper. `best.pt` is chosen with the test set, so it is only shown as extra info.
 
-### 1.2 Smoke test (about 2 minutes)
+### 1.1b Check the small pieces (seconds, login node, no GPU)
 - **You run:**
   ```bash
-  python -m src.train --run smoke --steps 300 --eval-every 100
+  python -m src.checks.check_train
   ```
-- **You paste:** the full output.
-- **Pass if:** no errors, the losses are numbers (not `nan`) and go down, and previews are saved in `outputs/smoke/`.
+- **Pass if:** `ALL CHECKS PASSED` (input dropout 60/30/10, cycle inputs, SSIM, learning rate, losses).
 
-### 1.3 Full replica training (several hours, can run overnight)
+### 1.2 Smoke test (about 5–10 minutes)
 - **You run:**
   ```bash
-  python -m src.train --run replica --steps 240000
+  sbatch --time=00:30:00 --mem=16G --job-name=smoke jobs/gpu_job.sh src.train --run smoke --steps 300 --eval-every 100 --ckpt-every 300 --fid-every 300
   ```
-- **You paste:** the **last 30 lines** at the end, plus a few progress lines while it runs if you like.
-- **Claude also checks:** the preview images in `outputs/replica/previews/`.
-- **Pass if:** training finishes, and the test L1 keeps improving over most of the run.
+  then, when it is finished, a quick evaluation of the smoke model (checks that `evaluate.py` works):
+  ```bash
+  sbatch --time=00:30:00 --mem=16G --job-name=smoke-eval jobs/gpu_job.sh src.evaluate --run smoke --no-png
+  ```
+- **You paste:** `tail -n 40 outputs/logs/smoke-<jobid>.out` and the same for the eval job.
+- **Pass if:** no errors, losses are numbers (not `nan`), L1 goes down, `ms/step` is printed, previews are in `outputs/smoke/previews/`.
+
+### 1.3 Full replica training (about 3.5 h on a 2g.48gb slice, longer on 1g.24gb)
+- **You run:**
+  ```bash
+  sbatch --time=14:00:00 --mem=16G --job-name=replica jobs/gpu_job.sh src.train --run replica --steps 240000
+  ```
+  If the job is stopped early (time limit, node problem): run the same command + `--resume`. It continues from the last 10,000-step checkpoint.
+- **You paste:** `tail -n 30 outputs/logs/replica-<jobid>.out` now and then, and at the end.
+- **Claude also checks:** the preview images in `outputs/replica/previews/` (after scp).
+- **Pass if:** training finishes, and the test L1 goes down over most of the run.
 
 ### 1.4 Full evaluation
-- **You run:**
+- **You run (GPU, about 5 min):**
   ```bash
-  python -m src.evaluate --run replica
+  sbatch --time=00:30:00 --mem=16G --job-name=eval jobs/gpu_job.sh src.evaluate --run replica
   ```
-- **You paste:** the results table (L1 + FID for back/left/front/right, with 3, 2 and 1 input views).
-- **Pass if:** CollaGAN-3 L1 **< 0.05273** (beats Pix2Pix). FID is compared with 4.091 (Pix2Pix) and 1.508 (CollaGAN-3), keeping in mind the FID-method note from 0.7.
+  **then (CPU, paper-style FID, about 15 min):**
+  ```bash
+  sbatch jobs/cpu_job.sh tfcalib src.paper_eval --run replica
+  ```
+- **You paste:** `outputs/replica/eval/paper_results.md` (and `results.md`).
+- **Pass if:** L1 (3 inputs) **< 0.05273** (beats Pix2Pix). Goal: close to the paper's CollaGAN-3 (L1 0.04078, paper-style FID 1.508; the authors' own model measured 1.437 on our ruler).
 
 ### 📄 Phase 1 report
 Results table against the paper, sample outputs (inputs → replica → real), and what worked and what didn't.
@@ -323,7 +341,8 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
 | 0.7b Paper-style FID calibration | ✅ job 18259 (13 min CPU): authors' model L1 0.04078 (= paper, exact), paper-style FID 1.437 (paper 1.508, -5%) -> MATCH |
 | 0.8 Model size check | ✅ job 18261 (1g.24gb slice): params exact (104,887,616 / 44,726,272), branches separate, 3.6 GB peak; best so far TF32 165 ms/step (~11 h for 240k). Job 18262 (2g.48gb): bf16 + cudnn.benchmark + channels_last 48.5 ms/step (~3.2 h for 240k, 2.8x faster than fp32); torch.compile failed (channels_last stride bug in critic) -> fix ready, test at start of Phase 1 |
 | Phase 0 report | ✅ `reports/phase0/report.md` |
-| 1.1–1.4 Replica | ⬜ |
+| 1.1 Training code | ✅ written (`losses.py`, `train.py`, `evaluate.py`, `paper_eval.py`, `check_train.py`) |
+| 1.1b–1.4 Replica | ⬜ |
 | Phase 1 report | ⬜ |
 | 2 Ablation A–F | ⬜ |
 | Phase 2 report | ⬜ |
