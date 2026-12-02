@@ -291,6 +291,22 @@ An ablation table like the paper's Table 5, before/after pictures for each upgra
   ```
 - **Pass if:** `front.png` is a sensible 64×64 sprite. It also works with only 1 or 2 input views.
 
+### 3.4 Demo web page (upload 3 images, get the 4th)
+- **Claude writes:** `demo/app.py` + `demo/index.html`: a simple page that runs on the laptop in the browser.
+  Python's built-in web server only (no Flask/Gradio), so the only libraries needed are torch and Pillow.
+- **On the page:** 4 boxes (back / left / front / right). Upload any 3 sprites (64×64 PNG), choose the missing
+  direction, press **Generate**. The page shows the drawn sprite (large, pixel-sharp) and a **Download** button.
+  Example characters from the test set can be loaded with one click, with the real answer shown next to the result.
+- **Runs on:** the laptop (CPU is enough for one sprite at a time, under 1 second). Needs the trained model
+  `outputs/final/checkpoints/best.pt` copied from the HPC, and PyTorch (CPU version) installed into the D: `.venv`.
+  Claude will ask before anything is installed.
+- **You run:**
+  ```powershell
+  .venv\Scripts\python.exe demo\app.py
+  ```
+  then open `http://localhost:8000` in the browser.
+- **Used in:** the final presentation (live demo, or screenshots in the PPT).
+
 ### 📄 Final report
 `reports/final/report.md`: the final table against Pix2Pix and CollaGAN-3, the gallery, what each upgrade did, honest limitations, and how to use the demo.
 
