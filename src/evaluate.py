@@ -89,10 +89,11 @@ def main():
     p.add_argument("--precision", default="bf16", choices=["bf16", "fp32"])
     p.add_argument("--no-png", action="store_true", help="do not save every generated sprite as PNG")
     p.add_argument("--data", default=None)
+    p.add_argument("--eval-dir", default="eval", help="output folder inside outputs/<run>/ (e.g. eval_fp32)")
     a = p.parse_args()
     assert torch.cuda.is_available(), "evaluation needs a GPU: run it with sbatch jobs/gpu_job.sh"
     run_dir = os.path.join("outputs", a.run)
-    out = os.path.join(run_dir, "eval")
+    out = os.path.join(run_dir, a.eval_dir)
     os.makedirs(out, exist_ok=True)
 
     ck_path = os.path.join(run_dir, "checkpoints", f"{a.checkpoint}.pt")

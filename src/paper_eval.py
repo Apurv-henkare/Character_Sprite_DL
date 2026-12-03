@@ -22,8 +22,9 @@ def main():
     p.add_argument("--run", required=True)
     p.add_argument("--inputs", default="3,2,1", help="which input counts to score, e.g. 3 or 3,2,1")
     p.add_argument("--data", default="dataset")
+    p.add_argument("--eval-dir", default="eval", help="folder inside outputs/<run>/ written by src.evaluate")
     a = p.parse_args()
-    out = os.path.join("outputs", a.run, "eval")
+    out = os.path.join("outputs", a.run, a.eval_dir)
     test = load_split(a.data, "test")                       # (N, 4, 64, 64, 4) float32 in [-1, 1]
     calib = os.path.join("outputs", "calibration", "results.json")
     calib = json.load(open(calib)) if os.path.exists(calib) else None
