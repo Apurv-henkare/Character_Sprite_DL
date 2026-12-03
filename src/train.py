@@ -62,6 +62,9 @@ def parse_args(argv=None):
     p.add_argument("--resume", action="store_true")
     # augmentation (authors: 80% of samples get hue rotation + shift)
     p.add_argument("--no-aug", action="store_true")
+    p.add_argument("--no-tran", action="store_true", help="no shift augmentation (hue only), as in the authors' README example")
+    p.add_argument("--keep-every", type=int, default=0,
+                   help="also keep the generator every N steps as checkpoints/G_stepXXXXXX.pt (0 = off)")
     p.add_argument("--mirror", action="store_true", help="Phase 2 run B: mirror trick (off in the replica)")
     p.add_argument("--data", default=None, help="dataset folder (default: ./dataset)")
     return p.parse_args(argv)
@@ -171,6 +174,7 @@ def main(argv=None):
     assert a.eval_every % a.log_every == 0, "--eval-every must be a multiple of --log-every"
     assert a.ckpt_every % a.eval_every == 0, "--ckpt-every must be a multiple of --eval-every"
     assert a.fid_every == 0 or a.fid_every % a.eval_every == 0, "--fid-every must be a multiple of --eval-every"
+    assert a.keep_every == 0 or a.keep_every % a.eval_every == 0, "--keep-every must be a multiple of --eval-every"
     out = os.path.join("outputs", a.run)
     for sub in ("", "checkpoints", "previews"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
@@ -184,7 +188,7 @@ def main(argv=None):
     gen = torch.Generator(device=device); gen.manual_seed(a.seed)
 
     # ---- data
-    aug = None if a.no_aug else AugmentConfig(mirror=a.mirror)
+    aug = None if a.no_aug else AugmentConfig(mirror=a.mirror, translate=not a.no_tran)
     train = SpriteDataset("train", root=a.data, augment_cfg=aug)
     test = SpriteDataset("test", root=a.data)
     test_views = to_tensor(test.data)                                  # (N, 4, 4, 64, 64)
@@ -321,6 +325,10 @@ def main(argv=None):
                     torch.save(dict(G=G.state_dict(), step=step, test_l1=test_l1, config=config),
                                os.path.join(out, "checkpoints", "best.pt"))
                     log(f"  [ckpt] new best test L1 -> checkpoints/best.pt")
+                if a.keep_every and step % a.keep_every == 0:
+                    torch.save(dict(G=G.state_dict(), step=step, test_l1=test_l1, config=config),
+                               os.path.join(out, "checkpoints", f"G_step{step:06d}.pt"))
+                    log(f"  [ckpt] kept checkpoints/G_step{step:06d}.pt")
                 if is_ckpt:
                     torch.save(dict(G=G.state_dict(), D=D.state_dict(), opt_g=opt_g.state_dict(),
                                     opt_d=opt_d.state_dict(), step=step, best=best, config=config), last_path)
