@@ -114,7 +114,8 @@ def main():
             pal = palette_of(views[i].cpu()[keep3[i, t].bool()])
             im = snapped[i, t]
             px = im[:3].permute(1, 2, 0)[im[3] >= 0]
-            if len(px) and not (torch.cdist(px, pal).min(dim=1).values < 1e-6).all():
+            # exact match: every opaque pixel's RGB equals one palette colour
+            if len(px) and not (px[:, None, :] == pal[None, :, :]).all(dim=2).any(dim=1).all():
                 ok = False
     check("8b snapped colours all come from the given views", ok)
     l1_noisy = (fakes.cpu() - views.cpu()).abs().mean().item()

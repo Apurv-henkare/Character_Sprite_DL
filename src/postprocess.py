@@ -44,5 +44,7 @@ def palette_snap(fakes, views, keep, device="cuda"):
                 continue
             rgb = img[:3].permute(1, 2, 0)                      # (H, W, 3) view into out
             px = rgb[m]                                         # (P, 3)
-            rgb[m] = pal[torch.cdist(px, pal).argmin(dim=1)]
+            # exact distances: the fast matrix-multiply mode of cdist has rounding errors (job 19702)
+            d = torch.cdist(px, pal, compute_mode="donot_use_mm_for_euclid_dist")
+            rgb[m] = pal[d.argmin(dim=1)]
     return out.cpu()
