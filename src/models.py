@@ -111,14 +111,56 @@ class Encoder(nn.Module):
         return [s0, s1, s2, s3], bottom
 
 
+class CrossViewAttention(nn.Module):
+    """★ Phase 2: cross-view attention at the 4 x 4 bottom of the U-Net.
+
+    For every one of the 4 x 4 positions, the fused features (the query) compute weights over the 4 views'
+    own bottom features (keys/values), so each character and each position chooses which views to take
+    information from. Views that were NOT given (the missing view and dropped views, which are all zeros)
+    get weight 0. The result is added to the fused features, scaled by `gamma`, which starts at 0: at the
+    start of training the model is exactly the replica, and it learns how much attention to use."""
+
+    def __init__(self, dim=1024, view_dim=1024, key_dim=256, n=N_VIEWS):
+        super().__init__()
+        self.n, self.key_dim = n, key_dim
+        self.q = nn.Conv2d(dim, key_dim, 1)
+        self.k = nn.Conv2d(view_dim, key_dim, 1)
+        self.v = nn.Conv2d(view_dim, dim, 1)
+        self.out = nn.Conv2d(dim, dim, 1)
+        self.view_embed = nn.Parameter(torch.zeros(n, key_dim))   # tells the keys which view they come from
+        self.gamma = nn.Parameter(torch.zeros(1))
+
+    def forward(self, x, bottom, present):
+        """x (B, dim, H, W) fused; bottom (B, n * view_dim, H, W) grouped by view; present (B, n) bool.
+        Returns the new x and the attention weights (B, n, H, W)."""
+        b, _, h, w = x.shape
+        views = bottom.reshape(b * self.n, -1, h, w)
+        k = self.k(views).reshape(b, self.n, self.key_dim, h, w) + self.view_embed[None, :, :, None, None]
+        v = self.v(views).reshape(b, self.n, -1, h, w)
+        q = self.q(x)[:, None]                                                    # (B, 1, key_dim, H, W)
+        scores = (q * k).sum(dim=2).float() / math.sqrt(self.key_dim)            # (B, n, H, W)
+        scores = scores.masked_fill(~present[:, :, None, None], -1e9)
+        weights = scores.softmax(dim=1)
+        mixed = (weights.to(v.dtype)[:, :, None] * v).sum(dim=1)                 # (B, dim, H, W)
+        return x + self.gamma * self.out(mixed), weights
+
+
+def present_views(views):
+    """(B, n, C, H, W) -> (B, n) bool: True if the view was given. A missing or dropped view is all
+    zeros; a real view never is (pixel values are k / 127.5 - 1, never exactly 0)."""
+    return views.flatten(2).ne(0).any(dim=2)
+
+
 class Decoder(nn.Module):
     """Fused bottom (4 px) -> 64 px image. At every size it concatenates [skips of all 4 branches,
-    upsampled features] (same order as the authors), then two ConvBlocks. Ends with Conv 1x1 + tanh."""
+    upsampled features] (same order as the authors), then two ConvBlocks. Ends with Conv 1x1 + tanh.
+    attention=True (★ Phase 2) adds CrossViewAttention after the fusion."""
 
-    def __init__(self, capacity=4, n=N_VIEWS):
+    def __init__(self, capacity=4, n=N_VIEWS, attention=False):
         super().__init__()
         f = 64 * capacity // n
         self.fuse = nn.Sequential(ConvBlock(n * 16 * f, 16 * f), ConvBlock(16 * f, 16 * f))   # 4096 -> 1024
+        self.attention = CrossViewAttention(16 * f, 16 * f, n=n) if attention else None
         self.up3 = up(16 * f, 8 * f)
         self.dec3 = nn.Sequential(ConvBlock(n * 8 * f + 8 * f, 8 * f), ConvBlock(8 * f, 8 * f))
         self.up2 = up(8 * f, 4 * f)
@@ -129,9 +171,11 @@ class Decoder(nn.Module):
         self.dec0 = nn.Sequential(ConvBlock(n * f + f, f), ConvBlock(f, f))
         self.out = nn.Conv2d(f, CHANNELS, 1, bias=False)
 
-    def forward(self, skips, bottom):
+    def forward(self, skips, bottom, present=None):
         s0, s1, s2, s3 = skips
         x = self.fuse(bottom)                                      # (B, 1024, 4, 4)
+        if self.attention is not None:
+            x, _ = self.attention(x, bottom, present)
         x = self.dec3(torch.cat([s3, self.up3(x)], dim=1))         # (B, 512,  8,  8)
         x = self.dec2(torch.cat([s2, self.up2(x)], dim=1))         # (B, 256, 16, 16)
         x = self.dec1(torch.cat([s1, self.up1(x)], dim=1))         # (B, 128, 32, 32)
@@ -141,17 +185,21 @@ class Decoder(nn.Module):
 
 class Generator(nn.Module):
     """CollaGAN "affluent" generator: 4 encoders -> fusion (concatenate) -> decoder with skips.
-    Phase 2 adds the switchable upgrades (cross-view attention between encoders and decoder)."""
+    attention=True: ★ Phase 2 cross-view attention between fusion and decoder (off = exact replica)."""
 
-    def __init__(self, capacity=4):
+    def __init__(self, capacity=4, attention=False):
         super().__init__()
         self.encoder = Encoder(capacity)
-        self.decoder = Decoder(capacity)
+        self.decoder = Decoder(capacity, attention=attention)
         keras_init(self)
+        if attention:
+            with torch.no_grad():
+                self.decoder.attention.view_embed.normal_(0.0, 0.02)
 
     def forward(self, views, target):
         skips, bottom = self.encoder(views, target)
-        return self.decoder(skips, bottom)
+        present = present_views(views) if self.decoder.attention is not None else None
+        return self.decoder(skips, bottom, present)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -161,9 +209,18 @@ class Discriminator(nn.Module):
     """CollaGAN critic. Looks at ONE image (B, 4, 64, 64) and answers two questions:
         patches (B, 1, 1, 1): real or fake?   (LSGAN target 1 = real, 0 = fake)
         domain  (B, 4):       which direction is this? (logits for back/left/front/right)
-    6 x [Conv 4x4 stride 2, no bias, LeakyReLU 0.3]: 64 px -> 1 px, channels 64 ... 2048."""
+    6 x [Conv 4x4 stride 2, no bias, LeakyReLU 0.3]: 64 px -> 1 px, channels 64 ... 2048.
 
-    def __init__(self, n=N_VIEWS, base=64):
+    ★ Phase 2 switches (both off = exact replica):
+      patch=True          real/fake is scored on a 4 x 4 GRID (one score per 16 x 16 pixel region), taken
+                          after the 4th layer (512 channels at 4 x 4), so a wrong detail gets its own low
+                          score. The direction head still looks at the whole image (1 x 1).
+      spectral_norm=True  every conv weight is divided by its largest singular value, which limits how
+                          fast the critic can change and keeps it from overpowering the generator."""
+
+    PATCH_LAYER = 8        # body[:8] = 4 conv + LeakyReLU blocks -> (B, 512, 4, 4)
+
+    def __init__(self, n=N_VIEWS, base=64, patch=False, spectral_norm=False):
         super().__init__()
         layers, cin = [], CHANNELS
         for i in range(6):
@@ -172,13 +229,24 @@ class Discriminator(nn.Module):
             cin = cout
         self.body = nn.Sequential(*layers)
         self.dropout = nn.Dropout(0.5)
-        self.patches = nn.Conv2d(cin, 1, 3, padding=1, bias=False)
+        self.patch = patch
+        patch_in = base * 2 ** 3 if patch else cin                 # 512 at 4 x 4, or 2048 at 1 x 1
+        self.patches = nn.Conv2d(patch_in, 1, 3, padding=1, bias=False)
         self.domain = nn.Conv2d(cin, n, 1, bias=False)   # kernel = 64 / 2**6 = 1
         self.memory_format = torch.contiguous_format     # set by use_channels_last()
         keras_init(self)
+        if spectral_norm:
+            for m in list(self.modules()):          # list(): spectral_norm adds sub-modules while we loop
+                if isinstance(m, nn.Conv2d):
+                    nn.utils.parametrizations.spectral_norm(m)
 
     def forward(self, image):
-        x = self.dropout(self.body(image.contiguous(memory_format=self.memory_format)))
+        x = image.contiguous(memory_format=self.memory_format)
+        if self.patch:
+            mid = self.body[:self.PATCH_LAYER](x)                                  # (B, 512, 4, 4)
+            top = self.body[self.PATCH_LAYER:](mid)                                # (B, 2048, 1, 1)
+            return self.patches(self.dropout(mid)), self.domain(self.dropout(top)).flatten(1)
+        x = self.dropout(self.body(x))
         return self.patches(x), self.domain(x).flatten(1)
 
 

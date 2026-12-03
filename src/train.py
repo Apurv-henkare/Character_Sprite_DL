@@ -19,8 +19,20 @@ Run (HPC, from ~/Character_Sprite_Generation):
 
 Writes outputs/<run>/: config.json, scores.csv, best_scores.json, previews/step_XXXXXX.png,
 checkpoints/last.pt (G + critic + optimizers, to resume) and checkpoints/best.pt (G only, best test L1).
+
+★ Phase 2 upgrades, each with its own switch (all off = the exact Phase 1 replica):
+    --mirror          flip characters left <-> right and swap the left/right seats (50% of samples)
+    --ema             keep an EMA copy of the generator (decay 0.999); scores, previews and best.pt use it
+    --patch-critic    the critic scores a 4 x 4 grid of patches instead of one number
+    --spectral-norm   spectral normalisation on every critic conv
+    --attention       cross-view attention in the generator
+    --phase2          all five at once
+    Phase 2 run (same as the replica otherwise):
+        sbatch -A msai-ai-dl --time=08:00:00 --mem=16G --gres=gpu:2g.48gb:1 --job-name=phase2 \
+            jobs/gpu_job.sh src.train --run phase2 --no-tran --phase2
 """
 import argparse
+import copy
 import csv
 import json
 import math
@@ -65,9 +77,27 @@ def parse_args(argv=None):
     p.add_argument("--no-tran", action="store_true", help="no shift augmentation (hue only), as in the authors' README example")
     p.add_argument("--keep-every", type=int, default=0,
                    help="also keep the generator every N steps as checkpoints/G_stepXXXXXX.pt (0 = off)")
-    p.add_argument("--mirror", action="store_true", help="Phase 2 run B: mirror trick (off in the replica)")
+    p.add_argument("--mirror", action="store_true", help="★ mirror trick (off in the replica)")
+    p.add_argument("--ema", action="store_true", help="★ EMA copy of the generator, used for all scores")
+    p.add_argument("--ema-decay", type=float, default=0.999)
+    p.add_argument("--patch-critic", action="store_true", help="★ critic scores a 4 x 4 grid of patches")
+    p.add_argument("--spectral-norm", action="store_true", help="★ spectral norm on the critic's convs")
+    p.add_argument("--attention", action="store_true", help="★ cross-view attention in the generator")
+    p.add_argument("--phase2", action="store_true", help="all ★ upgrades: mirror, EMA, patch critic, "
+                                                         "spectral norm, attention")
     p.add_argument("--data", default=None, help="dataset folder (default: ./dataset)")
-    return p.parse_args(argv)
+    a = p.parse_args(argv)
+    if a.phase2:
+        a.mirror = a.ema = a.patch_critic = a.spectral_norm = a.attention = True
+    return a
+
+
+@torch.no_grad()
+def ema_update(ema_model, model, decay):
+    """ema = decay * ema + (1 - decay) * weights, for every parameter (moves 0.1% of the way per step)."""
+    ema_p = [p for p in ema_model.parameters()]
+    cur_p = [p.detach() for p in model.parameters()]
+    torch._foreach_lerp_(ema_p, cur_p, 1.0 - decay)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -198,7 +228,8 @@ def main(argv=None):
     prev_idx = preview_indices(test)
 
     # ---- models
-    G, D = Generator().to(device), Discriminator().to(device)
+    G = Generator(attention=a.attention).to(device)
+    D = Discriminator(patch=a.patch_critic, spectral_norm=a.spectral_norm).to(device)
     if not a.no_channels_last:
         use_channels_last(G)
         if not a.compile:            # compile + channels_last trips on the critic (Phase 0, job 18262)
@@ -206,6 +237,8 @@ def main(argv=None):
     opt_g = torch.optim.Adam(G.parameters(), lr=a.lr, betas=(0.5, 0.999))
     opt_d = torch.optim.Adam(D.parameters(), lr=a.lr, betas=(0.5, 0.999))
     G_step = torch.compile(G) if a.compile else G
+    G_ema = copy.deepcopy(G).requires_grad_(False) if a.ema else None
+    G_eval = G_ema if a.ema else G              # the generator that is scored, previewed and kept as best
 
     start, best = 0, dict(l1=math.inf, step=None, fid=math.inf, fid_step=None)
     last_path = os.path.join(out, "checkpoints", "last.pt")
@@ -213,6 +246,8 @@ def main(argv=None):
         ck = torch.load(last_path, map_location=device, weights_only=False)
         G.load_state_dict(ck["G"]); D.load_state_dict(ck["D"])
         opt_g.load_state_dict(ck["opt_g"]); opt_d.load_state_dict(ck["opt_d"])
+        if G_ema is not None:
+            G_ema.load_state_dict(ck["G_ema"])
         start, best = ck["step"], ck["best"]
         gen.manual_seed(a.seed + start)
         log(f"[resume] from step {start}")
@@ -227,6 +262,9 @@ def main(argv=None):
         json.dump(config, f, indent=2)
     log(f"run {a.run}: {a.steps} steps, batch {a.batch}, {a.precision}, GPU {config['gpu']}")
     log(f"train {len(train)} / test {len(test)} characters; G {config['params_G']:,} / D {config['params_D']:,} params")
+    upgrades = [n for n, on in [("mirror", a.mirror), (f"EMA {a.ema_decay}", a.ema), ("patch critic", a.patch_critic),
+                                ("spectral norm", a.spectral_norm), ("attention", a.attention)] if on]
+    log(f"Phase 2 upgrades: {', '.join(upgrades) if upgrades else 'none (replica)'}")
 
     # ---- standard FID (optional): real test statistics per direction, computed once
     fid, real_stats = None, None
@@ -239,7 +277,7 @@ def main(argv=None):
     new_csv = not os.path.exists(scores_path) or start == 0
     fields = ["step", "lr", "g_total", "g_adv", "g_l1_fw", "g_l1_bw", "g_ssim", "g_domain",
               "d_total", "d_real", "d_fake", "d_domain", "test_l1", "test_l1_back", "test_l1_left",
-              "test_l1_front", "test_l1_right", "fid", "ms_per_step"]
+              "test_l1_front", "test_l1_right", "test_l1_raw", "fid", "ms_per_step"]
     csv_f = open(scores_path, "w" if new_csv else "a", newline="")
     writer = csv.DictWriter(csv_f, fieldnames=fields)
     if new_csv:
@@ -279,6 +317,8 @@ def main(argv=None):
         gl["total"].backward(inputs=list(G.parameters()), retain_graph=True)
         dl["total"].backward(inputs=list(D.parameters()))
         opt_g.step(); opt_d.step()
+        if G_ema is not None:
+            ema_update(G_ema, G, a.ema_decay)
         step += 1
 
         for k, v in [("g_total", gl["total"]), ("g_adv", gl["adversarial"]), ("g_l1_fw", gl["l1_forward"]),
@@ -303,13 +343,18 @@ def main(argv=None):
             sums, n_sum, t_last = {}, 0, time.time()
 
             if step % a.eval_every == 0 or step == a.steps:
-                fakes = generate_all_targets(G, test_views, a.precision)
+                fakes = generate_all_targets(G_eval, test_views, a.precision)
                 per_t = [(fakes[:, t] - test_views[:, t]).abs().mean().item() for t in range(N_VIEWS)]
                 test_l1 = float(np.mean(per_t))
                 row.update(test_l1=round(test_l1, 6),
                            **{f"test_l1_{n}": round(v, 6) for n, v in zip(DIRECTION_NAMES, per_t)})
                 msg = f"  [eval] test L1 (3 inputs) {test_l1:.5f}  " + \
                       " ".join(f"{n} {v:.5f}" for n, v in zip(DIRECTION_NAMES, per_t))
+                if G_ema is not None:                      # also the raw (non-EMA) generator, for comparison
+                    raw = generate_all_targets(G, test_views, a.precision)
+                    row["test_l1_raw"] = round((raw - test_views).abs().mean().item(), 6)
+                    msg += f"  (raw G {row['test_l1_raw']:.5f})"
+                    del raw
                 save_preview(os.path.join(out, "previews", f"step_{step:06d}.png"),
                              test_views[prev_idx], fakes[prev_idx])
                 if fid is not None and (step % a.fid_every == 0 or step == a.steps):
@@ -320,18 +365,22 @@ def main(argv=None):
                         best.update(fid=row["fid"], fid_step=step)
                 log(msg)
                 is_ckpt = step % a.ckpt_every == 0 or step == a.steps
+                weights = "ema" if G_ema is not None else "raw"     # best.pt / G_step files hold the scored G
                 if test_l1 < best["l1"] and is_ckpt:
                     best.update(l1=test_l1, step=step)
-                    torch.save(dict(G=G.state_dict(), step=step, test_l1=test_l1, config=config),
-                               os.path.join(out, "checkpoints", "best.pt"))
+                    torch.save(dict(G=G_eval.state_dict(), weights=weights, step=step, test_l1=test_l1,
+                                    config=config), os.path.join(out, "checkpoints", "best.pt"))
                     log(f"  [ckpt] new best test L1 -> checkpoints/best.pt")
                 if a.keep_every and step % a.keep_every == 0:
-                    torch.save(dict(G=G.state_dict(), step=step, test_l1=test_l1, config=config),
-                               os.path.join(out, "checkpoints", f"G_step{step:06d}.pt"))
+                    torch.save(dict(G=G_eval.state_dict(), weights=weights, step=step, test_l1=test_l1,
+                                    config=config), os.path.join(out, "checkpoints", f"G_step{step:06d}.pt"))
                     log(f"  [ckpt] kept checkpoints/G_step{step:06d}.pt")
                 if is_ckpt:
-                    torch.save(dict(G=G.state_dict(), D=D.state_dict(), opt_g=opt_g.state_dict(),
-                                    opt_d=opt_d.state_dict(), step=step, best=best, config=config), last_path)
+                    state = dict(G=G.state_dict(), D=D.state_dict(), opt_g=opt_g.state_dict(),
+                                 opt_d=opt_d.state_dict(), step=step, best=best, config=config)
+                    if G_ema is not None:
+                        state["G_ema"] = G_ema.state_dict()
+                    torch.save(state, last_path)
                     with open(os.path.join(out, "best_scores.json"), "w") as f:
                         json.dump(best, f, indent=2)
                     log(f"  [ckpt] saved checkpoints/last.pt (step {step})")

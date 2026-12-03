@@ -30,6 +30,7 @@ from PIL import Image
 from src.data import SpriteDataset, to_tensor, to_uint8, DIRECTION_NAMES, N_VIEWS
 from src.metrics import FID
 from src.models import Generator
+from src.postprocess import alpha_cleanup, palette_snap
 from src.train import preview_indices
 
 PAPER = {"Pix2Pix": dict(fid=4.091, l1=0.05273), "CollaGAN-3": dict(fid=1.508, l1=0.04078)}
@@ -90,6 +91,11 @@ def main():
     p.add_argument("--no-png", action="store_true", help="do not save every generated sprite as PNG")
     p.add_argument("--data", default=None)
     p.add_argument("--eval-dir", default="eval", help="output folder inside outputs/<run>/ (e.g. eval_fp32)")
+    p.add_argument("--weights", default="auto", choices=["auto", "ema", "raw"],
+                   help="Phase 2: EMA or raw generator (auto = EMA when the checkpoint has it)")
+    p.add_argument("--palette-snap", action="store_true",
+                   help="Phase 2 ★: also score 3 inputs after alpha cleanup and after alpha cleanup + palette snap")
+    p.add_argument("--no-npy", action="store_true", help="do not save fakes_<k>inputs.npy (saves disk)")
     a = p.parse_args()
     assert torch.cuda.is_available(), "evaluation needs a GPU: run it with sbatch jobs/gpu_job.sh"
     run_dir = os.path.join("outputs", a.run)
@@ -98,9 +104,16 @@ def main():
 
     ck_path = os.path.join(run_dir, "checkpoints", f"{a.checkpoint}.pt")
     ck = torch.load(ck_path, map_location="cuda", weights_only=False)
-    G = Generator().cuda().eval()
-    G.load_state_dict(ck["G"])
-    print(f"loaded {ck_path} (step {ck['step']})", flush=True)
+    G = Generator(attention=ck["config"].get("attention", False)).cuda().eval()
+    # last.pt: G = raw, G_ema = EMA (if trained with --ema).  best.pt / G_step: G = the scored one, tag in "weights".
+    have = ck.get("weights", "raw")
+    if "G_ema" in ck and a.weights in ("auto", "ema"):
+        G.load_state_dict(ck["G_ema"]); used = "ema"
+    elif a.weights in ("auto", have):
+        G.load_state_dict(ck["G"]); used = have
+    else:
+        raise SystemExit(f"{ck_path} holds only '{have}' weights, not '{a.weights}'")
+    print(f"loaded {ck_path} (step {ck['step']}, {used} weights)", flush=True)
 
     test = SpriteDataset("test", root=a.data)
     views = to_tensor(test.data)
@@ -120,8 +133,24 @@ def main():
                                       fid=f, fid_avg=float(np.mean(list(f.values()))))
         print(f"{k} inputs: L1 {results[f'{k}_inputs']['l1_avg']:.5f}  standard FID "
               f"{results[f'{k}_inputs']['fid_avg']:.3f}", flush=True)
-        np.save(os.path.join(out, f"fakes_{k}inputs.npy"),
-                fakes.permute(0, 1, 3, 4, 2).numpy().astype(np.float16))
+        if not a.no_npy:
+            np.save(os.path.join(out, f"fakes_{k}inputs.npy"),
+                    fakes.permute(0, 1, 3, 4, 2).numpy().astype(np.float16))
+        if k == 3 and a.palette_snap:
+            variants = [("3_inputs_alpha", "3 + alpha", alpha_cleanup(fakes)),
+                        ("3_inputs_snap", "3 + alpha + snap", palette_snap(fakes, views, keep))]
+            for key, label, fx in variants:
+                l1 = {DIRECTION_NAMES[t]: (fx[:, t] - views[:, t]).abs().mean().item() for t in range(N_VIEWS)}
+                f = {DIRECTION_NAMES[t]: fid.distance_to_stats(fx[:, t], real_stats[t]) for t in range(N_VIEWS)}
+                results[key] = dict(l1=l1, l1_avg=float(np.mean(list(l1.values()))),
+                                    fid=f, fid_avg=float(np.mean(list(f.values()))), label=label)
+                print(f"{label}: L1 {results[key]['l1_avg']:.5f}  standard FID {results[key]['fid_avg']:.3f}",
+                      flush=True)
+            snapped = variants[1][2]
+            idx = preview_indices(test) + list(range(4))
+            for t in range(N_VIEWS):
+                save_grid(os.path.join(out, f"grid_snap_{DIRECTION_NAMES[t]}.png"), views, snapped, t, idx[:12])
+            del variants, snapped
         if k == 3:
             err = (fakes - views).abs().mean(dim=(2, 3, 4)).numpy()          # (N, 4 targets)
             for s in sources:
@@ -141,27 +170,29 @@ def main():
                         Image.fromarray(f8[i, t], "RGBA").save(os.path.join(d, f"{s}__{name}"))
                 print(f"  saved {n * N_VIEWS} PNGs in {out}/generated/3_inputs/", flush=True)
 
-    results["checkpoint"] = dict(file=ck_path, step=ck["step"])
+    rows = [(str(k), f"{k}_inputs") for k in (3, 2, 1)]
+    rows += [(results[key]["label"], key) for key in ("3_inputs_alpha", "3_inputs_snap") if key in results]
+    results["checkpoint"] = dict(file=ck_path, step=ck["step"], weights=used)
     with open(os.path.join(out, "results.json"), "w") as f:
         json.dump(results, f, indent=2)
     with open(os.path.join(out, "results.csv"), "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["inputs", "metric"] + DIRECTION_NAMES + ["avg"])
-        for k in (3, 2, 1):
-            r = results[f"{k}_inputs"]
+        for k, key in rows:
+            r = results[key]
             w.writerow([k, "L1"] + [round(r["l1"][d], 6) for d in DIRECTION_NAMES] + [round(r["l1_avg"], 6)])
             w.writerow([k, "standard FID"] + [round(r["fid"][d], 4) for d in DIRECTION_NAMES] + [round(r["fid_avg"], 4)])
     with open(os.path.join(out, "per_source.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(per_source[0]))
         w.writeheader(); w.writerows(per_source)
 
-    lines = [f"# Evaluation: {a.run} ({a.checkpoint}.pt, step {ck['step']})", "",
+    lines = [f"# Evaluation: {a.run} ({a.checkpoint}.pt, step {ck['step']}, {used} weights)", "",
              "L1 on the [-1, 1] scale (lower is better). Standard FID = our normal FID (not the paper's scale).",
              "Paper-style FID: run `src.paper_eval` (tfcalib), it writes paper_results.md.", "",
              "| Inputs | Metric | " + " | ".join(DIRECTION_NAMES) + " | avg |",
              "|---|---|" + "---:|" * (N_VIEWS + 1)]
-    for k in (3, 2, 1):
-        r = results[f"{k}_inputs"]
+    for k, key in rows:
+        r = results[key]
         lines.append(f"| {k} | L1 | " + " | ".join(f"{r['l1'][d]:.5f}" for d in DIRECTION_NAMES) + f" | **{r['l1_avg']:.5f}** |")
         lines.append(f"| {k} | standard FID | " + " | ".join(f"{r['fid'][d]:.3f}" for d in DIRECTION_NAMES) + f" | {r['fid_avg']:.3f} |")
     lines += ["", f"Paper L1 (3 inputs): Pix2Pix {PAPER['Pix2Pix']['l1']}, CollaGAN-3 {PAPER['CollaGAN-3']['l1']}"]
